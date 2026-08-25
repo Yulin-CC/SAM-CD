@@ -1,0 +1,19 @@
+Eval idx 0/140 processed.
+Eval idx 10/140 processed.
+Eval idx 20/140 processed.
+Eval idx 30/140 processed.
+Eval idx 40/140 processed.
+Eval idx 50/140 processed.
+Eval idx 60/140 processed.
+Eval idx 70/140 processed.
+Eval idx 80/140 processed.
+Eval idx 90/140 processed.
+Eval idx 100/140 processed.
+Eval idx 110/140 processed.
+Eval idx 120/140 processed.
+Eval idx 130/140 processed.
+Eval idx 140/140 processed.
+Eval results: Acc 98.17, precision 83.40, recall 75.68, F1 79.35, mIoU 81.94.
+acc: 98.17
+mIoU: 81.94
+mf1: 89.20

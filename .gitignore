@@ -13,3 +13,6 @@ data/*.yaml
 # Output
 runs/
 weights/
+
+# Agent-demo 运行日志（保留目录 .gitkeep 与 0-results）
+0-Agent-demo/**/logs/*.log

@@ -12,6 +12,8 @@
 - [x] 2026-06-23 完善了数据集构建流程，训练数据加载模式，并支持图像配准 pipeline
 - [x] 2026-06-30 优化了 onnx 导出的代码，适配 TensorRT 的转换
 - [x] 2026-07-01 1.新增数据集处理 Agent skills; 2.新增裁剪拼接功能
+- [x] 2026-08-25 1.补齐 `0-Agent-demo` 三槽；2.修复配准 ROI + TTA 的 pad；3.推理改为先对齐再推理（`register/` 与 `repro/` 分盘）
+
 
 ---
 
@@ -24,10 +26,15 @@ SAM-CD
 │   ├── 1-inference.sh
 │   ├── 2-eval.sh
 │   ├── 4-export.sh
-│   ├── scripts                 # Python 入口（train / inference / eval / export）
+│   ├── scripts                 # Python 入口（train / inference / eval / export / register）
 │   └── utils
+│       ├── crop_mask.py        # 按连通域裁变化块 A|B 对比图
 │       └── onnx_util.py        # ONNX 导出辅助（CDHeadExport + 单文件合并）
-├── 1-data-process              
+├── 0-Agent-demo                # Agent 训练 / 验证 / 推理工作目录
+│   ├── _demo_train
+│   ├── _demo_eval
+│   └── _demo_infer             # 先对齐再推理的包装（见 §3.5）
+├── 1-data-process
 │   ├── utils
 │   └── 4-create_trainset.sh    # 数据集处理脚本，包括整理，标签转换和train/val划分等
 ├── config
@@ -37,7 +44,7 @@ SAM-CD
 │   └── FastSAM                 # FastSAM 本地封装（含兼容性修改）
 ├── utils
 │   └── tbr                     # ultralytics 四层特征补丁（install_tbr.sh 安装）
-├── weights                     # 权重文件目录 (FastSAM-x.pt 需自行下载) 
+├── weights                     # 权重文件目录 (FastSAM-x.pt 需自行下载)
 ├── z-others/SAMCD-onnx         # ONNX Runtime 推理试验包（可选）
 └── install_tbr.sh              # 一键打 ultralytics 补丁
 ```
@@ -126,7 +133,10 @@ bash 0-QuickStart/1-inference.sh
 | 子目录 | 内容 |
 |---|---|
 | `bcd_map/` | 二值变化 mask |
-| `vismask/` | 叠加 B 时相的可视化图 |
+| `vismask/` | 叠加 A 时相的可视化图 |
+| `crop/` | 变化块 A\|B 对比图（`crop_mask.py`） |
+
+`predict.register.enable=true` 时，ECC 会写进该 `repro/`（含 `register_B/`）。**多模型或要分盘保存时用 Agent-demo**：先对齐到 `register/`，再推理，见 [§3.5](#35-agent-demo)。
 
 ### 3.3 评估
 
@@ -153,9 +163,48 @@ bash 0-QuickStart/4-export.sh
 
 相关默认参数见 `config/default.yaml` 的 `export` 段。
 
+### 3.5 Agent-demo
+
+训练 / 验证 / 推理的需求、台账和包装脚本放在 `0-Agent-demo/`，**不改仓库源码**。三个槽结构相同：
+
+| 槽 | QuickStart 入口 | 包装 |
+|---|---|---|
+| `_demo_train` | `0-QuickStart/0-train.sh` | `0-Agent-demo/_demo_train/util/0-train.sh` |
+| `_demo_infer` | `0-QuickStart/1-inference.sh` | 先 `util/0-register.sh`，再 `util/1-infer.sh` |
+| `_demo_eval` | `0-QuickStart/2-eval.sh` | `0-Agent-demo/_demo_eval/util/0-eval.sh` |
+
+先确认对应槽 `Customer.md`，再改该槽 `util/` 变量后开跑。规范见 `~/.cursor/.skills/agent-autodemo`（本仓库副本 `.cursor/.skills/agent-autodemo`）。
+
+推理槽约定：**先对齐，再推理**（单模型 / 多模型共用一份 `register/`）：
+
+```bash
+# 1) 对齐一次（已齐则跳过 ECC）
+bash 0-Agent-demo/_demo_infer/util/0-register.sh
+
+# 2) 按模型推理（register.enable=false，不再二次 ECC）
+INFER_PROJECT=SAMCD-2608-v1.3 bash 0-Agent-demo/_demo_infer/util/1-infer.sh
+```
+
+落盘：
+
+```
+<test_dir>/
+├── A/ B/                      # 原图
+├── register/
+│   ├── A/ B/                  # 对齐图像对（overlap crop；ECC 失败则原图）
+│   ├── register_B/            # 全图 warped B（crop 对比用）
+│   └── roi.json               # 把 crop 预测贴回原图 A
+└── repro/<project>/
+    ├── bcd_map/               # 全图二值 mask
+    ├── vismask/               # 叠到原图 A
+    └── crop/                  # 变化块对比（每次重裁会先清空）
+```
+
+
 ---
 
 ## 4 附录
+
 
 ### 4.1 预训练权重
 

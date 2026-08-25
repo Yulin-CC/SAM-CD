@@ -143,9 +143,6 @@ def infer_patch(net, img_a, img_b, opt, gpu_timing=None):
     if gpu_timing is not None:
         t0 = time.perf_counter()
     output, _, _ = net(tensor_a, tensor_b)
-    # 去除 padding 恢复原始尺寸
-    if ph_a or pw_a:
-        output = output[:, :, :-ph_a, :-pw_a]
     if gpu_timing is not None:
         _sync_cuda(opt.dev_id)
         gpu_timing['base'] = gpu_timing.get('base', 0.0) + time.perf_counter() - t0
@@ -163,6 +160,11 @@ def infer_patch(net, img_a, img_b, opt, gpu_timing=None):
             _sync_cuda(opt.dev_id)
             gpu_timing['tta'] = gpu_timing.get('tta', 0.0) + time.perf_counter() - t0
         output = output / 4.0
+    # 配准 ROI 常不能被 32 整除：必须在 TTA 平均之后再去掉 pad，否则 flip 分支尺寸对不上
+    if ph_a:
+        output = output[:, :, :-ph_a, :]
+    if pw_a:
+        output = output[:, :, :, :-pw_a]
     return output.cpu().detach().numpy().squeeze() > opt.threshold
 
 
@@ -327,7 +329,7 @@ def _empty_timing_stats():
     return {
         'model_load': 0.0, 'register_batch': 0.0, 'infer_total': 0.0,
         'tta_total': 0.0, 'infer_base_total': 0.0,
-        'per_register': [], 'per_infer': [], 'per_post': [], 'per_total': [], 'per_tta': [],
+        'per_register': [], 'per_pre': [], 'per_infer': [], 'per_post': [], 'per_total': [], 'per_tta': [],
     }
 
 
@@ -358,22 +360,24 @@ def print_timing(stats, register_mode, n_processed, dev_id):
     reg_batch = stats.get('register_batch', 0.0)
     infer_total = stats['infer_total']
     n = max(n_processed, 1)
+    avg_reg = _avg(stats['per_register'])
+    avg_pre = _avg(stats.get('per_pre', []))
+    avg_infer = _avg(stats['per_infer'])
+    avg_post = _avg(stats['per_post'])
+    avg_total = _avg(stats['per_total']) if stats['per_total'] else (avg_reg + avg_pre + avg_infer + avg_post)
+    print(
+        f'   | 配准(均摊) | 前处理 | 推理 | 后处理 | 总计 |\n'
+        f'   | {avg_reg:.3f}s | {avg_pre:.3f}s | {avg_infer:.3f}s | {avg_post:.3f}s | {avg_total:.3f}s |'
+    )
     if reg_batch > 0:
         print(f'   - 配准总时间:         {reg_batch:.2f} s  ({n_processed} 对, {register_mode}, 并行)')
         print(f'   - 推理总时间:         {infer_total:.2f} s  ({n_processed} 张)')
         pipeline = reg_batch + infer_total
         print(f'   - 流水线总时间:       {pipeline:.2f} s  (配准+推理, 不含模型加载)')
-        print(f'   - 平均单图总时间:     {pipeline / n:.2f} s')
-        print(f'     · register (均摊):  {_avg(stats["per_register"]):.2f} s')
-        print(f'     · infer+预处理:     {_avg(stats["per_infer"]):.2f} s  (SAM-CD 滑窗等)')
         _print_tta_timing(stats, n)
-        print(f'     · postprocess:      {_avg(stats["per_post"]):.2f} s  (贴回 + vismask + 保存)')
     else:
         print(f'   - 全部推理时间:       {infer_total:.2f} s  ({n_processed} 张)')
-        print(f'   - 平均单图总时间:     {_avg(stats["per_total"]):.2f} s')
-        print(f'     · inference:        {_avg(stats["per_infer"]):.2f} s')
         _print_tta_timing(stats, n)
-        print(f'     · postprocess:      {_avg(stats["per_post"]):.2f} s')
 
 
 def predict_plain(net, opt, valid_list, img_a_dir, img_b_dir, bcd_map_dir, enable_time):
@@ -381,8 +385,10 @@ def predict_plain(net, opt, valid_list, img_a_dir, img_b_dir, bcd_map_dir, enabl
     t_infer_all = time.perf_counter()
     for it in tqdm(valid_list, desc='Inference'):
         t_img = time.perf_counter()
+        t_stage = time.perf_counter()
         img_a = Data.normalize_image(io.imread(os.path.join(img_a_dir, it)))
         img_b = Data.normalize_image(io.imread(os.path.join(img_b_dir, it)))
+        pre_t = time.perf_counter() - t_stage
 
         gpu_timing = {'base': 0.0, 'tta': 0.0} if enable_time else None
         t_stage = time.perf_counter()
@@ -397,6 +403,7 @@ def predict_plain(net, opt, valid_list, img_a_dir, img_b_dir, bcd_map_dir, enabl
 
         if enable_time:
             _record_gpu_timing(stats, gpu_timing)
+            stats['per_pre'].append(pre_t)
             stats['per_infer'].append(infer_t)
             stats['per_post'].append(post_t)
             stats['per_total'].append(time.perf_counter() - t_img)
@@ -428,8 +435,11 @@ def predict_with_register(net, opt, valid_list, img_a_dir, img_b_dir, bcd_map_di
     for fname in tqdm(valid_list, desc='infer'):
         t_img = time.perf_counter()
         pack, full_h, full_w = reg_results[fname]
+
+        t_stage = time.perf_counter()
         img_a_rgb = Data.normalize_image(crop_bgr_to_infer_rgb(pack['img_a']))
         img_b_rgb = Data.normalize_image(crop_bgr_to_infer_rgb(pack['img_b']))
+        pre_t = time.perf_counter() - t_stage
 
         gpu_timing = {'base': 0.0, 'tta': 0.0} if enable_time else None
         t_stage = time.perf_counter()
@@ -450,7 +460,8 @@ def predict_with_register(net, opt, valid_list, img_a_dir, img_b_dir, bcd_map_di
             _record_gpu_timing(stats, gpu_timing)
             loop_t = time.perf_counter() - t_img
             stats['per_register'].append(reg_share)
-            stats['per_infer'].append(loop_t - post_t)
+            stats['per_pre'].append(pre_t)
+            stats['per_infer'].append(infer_t)
             stats['per_post'].append(post_t)
             stats['per_total'].append(reg_share + loop_t)
 
