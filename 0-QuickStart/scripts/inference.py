@@ -54,6 +54,7 @@ class PredOptions:
         parser.add_argument('--pred_dir', default=None)
         parser.add_argument('--chkpt_path', default=None)
         parser.add_argument('--dev_id', type=int, default=None)
+        parser.add_argument('--register', default=None, help='true/false，覆盖 yaml predict.register.enable')
         parser.add_argument('--time', action='store_true', default=None, help='打印分阶段计时')
         self.initialized = True
         return parser
@@ -505,7 +506,10 @@ def main():
         opt.dev_id = int(pred_cfg.get('dev_id', 0))
     enable_time = bool(pred_cfg.get('time', False)) if opt.time is None else bool(opt.time)
 
-    register_enable = bool(reg_cfg.get('enable', False))
+    if opt.register is None:
+        register_enable = bool(reg_cfg.get('enable', False))
+    else:
+        register_enable = str(opt.register).lower() in ['1', 'true', 'yes', 'y']
 
     img_a_dir = os.path.join(opt.test_dir, 'A')
     img_b_dir = os.path.join(opt.test_dir, 'B')

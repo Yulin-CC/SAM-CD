@@ -12,15 +12,15 @@ train:
   dev_id: 0                         # [设备] 单卡训练时的 GPU ID
   multi_gpu: "0,1"                  # [设备] 多卡 ID 列表字符串，如 "0,1"；null 表示关闭
   gpu: true                         # [设备] 是否使用 GPU
-  epochs: 160                       # [训练参数] 训练轮数
-  train_batch_size: 16              # [训练参数] 训练 batch size 
-  val_batch_size: 2                 # [训练参数] 验证 batch size
+  epochs: 170                       # [训练参数] 训练轮数
+  train_batch_size: 128             # [训练参数] 训练 batch size 
+  val_batch_size: 32                # [训练参数] 验证 batch size
   lr: 0.08                          # [训练参数] 初始学习率
   weight_decay: 0.001               # [训练参数] 权重衰减 
   momentum: 0.9                     # [训练参数] SGD 动量
   crop_size: 512                    # [训练参数] 训练/验证裁剪尺寸 
   print_freq: 30                    # [训练参数] 日志打印间隔（iter）
-  num_workers: 4                    # [训练参数] DataLoader 子进程数
+  num_workers: 8                    # [训练参数] DataLoader 子进程数
   train_loss_type: "focal"          # [训练参数] 损失函数类型: bce | weighted_bce | dice | focal ⭐
   train_random_crop: false          # [数据增强] 训练是否随机裁剪 ⭐
   train_crop_nums: 5                # [数据增强]   每张训练图随机裁剪的样本倍数 

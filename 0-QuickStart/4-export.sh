@@ -15,7 +15,7 @@ WORK_DIR=$(pwd)
 #----------------------------------------------------------------------#
 devices=0                                                              # GPU 设备 ID
 #----------------------------------------------------------------------#
-project="SAMCD-2606-v1.2"                               # 训练任务名（CD Head 权重路径）
+project="SAMCD-2608-v1.3"                               # 训练任务名（CD Head 权重路径）
 #----------------------------------------------------------------------#
 sam_weights="./weights/FastSAM-x.pt"                                   # FastSAM PyTorch 权重
 fastsam_onnx_output="./weights/FastSAM-x.onnx"                         # FastSAM ONNX 输出
