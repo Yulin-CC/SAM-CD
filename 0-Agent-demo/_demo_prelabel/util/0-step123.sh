@@ -158,6 +158,11 @@ else
   echo "STEP2_SEC=$((T2-T1))"
 fi
 
+echo "=== Step2a  prune 全零 CD 掩膜 → active-stems.txt ==="
+"$PY_SAMCD" "$SLOT/util/prune_zero_masks.py" --root "$STEP1" --active-list "$DATA/_work/prelabel/active-stems.txt"
+NA_ACTIVE="$(wc -l < "$DATA/_work/prelabel/active-stems.txt" | tr -d ' ')"
+echo "NA=$NA NA_ACTIVE=$NA_ACTIVE"
+
 VIS="$SLOT/util/prelabel_vismask.py"
 echo "=== Step2b vismask (CD label) ==="
 "$PY_SAMCD" "$VIS" --dataset "$DATA" \
@@ -176,6 +181,12 @@ PYTHONUTF8=1 PYTHONPATH="$DSH_ROOT/server/util:$DSH_ROOT/server" MODEL_ROOT="$DS
   --force
 T3=$(date +%s)
 echo "STEP3_SEC=$((T3-T2))"
+
+echo "=== Step3a 对齐非零 SAM 掩膜 → active-stems.txt ==="
+"$PY_SAMCD" "$SLOT/util/prune_zero_masks.py" --root "$STEP3" \
+  --active-list "$DATA/_work/prelabel/active-stems.txt"
+NA_ACTIVE="$(wc -l < "$DATA/_work/prelabel/active-stems.txt" | tr -d ' ')"
+echo "NA_ACTIVE(after SAM)=$NA_ACTIVE"
 
 echo "=== Step3b label2json → 2-tritonsam/json ==="
 "$PY_SAMCD" "$SAMCD/1-data-process/utils/2-label2json.py" --path "$STEP3"

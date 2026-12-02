@@ -141,6 +141,46 @@ def list_pairs(dataset: str):
             yield p.stem, str(p), after[p.stem]
 
 
+def _img_path(d: str, stem: str) -> str | None:
+    for ext in IMG_EXTS:
+        p = os.path.join(d, f"{stem}{ext}")
+        if os.path.isfile(p):
+            return p
+    return None
+
+
+def list_active_mask_jobs(
+    dataset: str,
+    mask_dir: str,
+    active_list: str | None = None,
+):
+    """只含 SAM 后非零掩膜的成对图（优先 active-stems.txt）。"""
+    root = os.path.abspath(dataset)
+    stems: list[str] = []
+    if active_list and os.path.isfile(active_list):
+        with open(active_list, encoding="utf-8") as f:
+            stems = [ln.strip() for ln in f if ln.strip()]
+    if not stems:
+        stems = sorted(p.stem for p in Path(mask_dir).glob("*.png"))
+    a_dir = os.path.join(root, "A")
+    b_dir = os.path.join(root, "B")
+    for stem in stems:
+        m_path = os.path.join(mask_dir, f"{stem}.png")
+        if not os.path.isfile(m_path):
+            continue
+        try:
+            px = mask_px(read_gray(m_path))
+        except OSError:
+            continue
+        if px <= 0:
+            continue
+        a_path = _img_path(a_dir, stem)
+        b_path = _img_path(b_dir, stem)
+        if not a_path or not b_path:
+            continue
+        yield stem, a_path, b_path, m_path
+
+
 def parse_grade(raw: str) -> tuple[str, str, bool]:
     """返回 (grade, reason, parsed_ok)。"""
     from vllm_client import extract_json_object
@@ -294,6 +334,11 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--model", default="")
     p.add_argument("--timeout", type=int, default=600)
     p.add_argument("--dsh", default="", help="产线 MODEL_ROOT，找 SmartImage util")
+    p.add_argument(
+        "--active-list",
+        default="_work/prelabel/active-stems.txt",
+        help="相对数据根；只对这些 stem 且掩膜非零送 Qwen",
+    )
     return p
 
 
@@ -316,7 +361,14 @@ def main(argv=None) -> int:
         if not existing:
             print(f"未找到可用 items: {out_path}", file=sys.stderr)
             return 2
-        rows = [existing[s] for s, _, _ in list_pairs(root) if s in existing]
+        active_path = args.active_list
+        if not os.path.isabs(active_path):
+            active_path = os.path.join(root, active_path)
+        rows = [
+            existing[s]
+            for s, _, _, _ in list_active_mask_jobs(root, mask_dir, active_path)
+            if s in existing
+        ]
         if not args.skip_links:
             nf, nw, nm = link_vismask_buckets(root, rows, vis_rel, qwen_rel)
             print(f"软链 fit={nf} wrong={nw} miss={nm} → {os.path.join(root, qwen_rel)}/{{fit,wrong}}/")
@@ -335,17 +387,20 @@ def main(argv=None) -> int:
     client, model_name = _make_client(args.base_url, args.model, args.timeout)
     prompt = PROMPT_TMPL.format(task=args.task.strip())
 
-    stems = list(list_pairs(root))
+    active_path = args.active_list
+    if not os.path.isabs(active_path):
+        active_path = os.path.join(root, active_path)
+    n_pairs = sum(1 for _ in list_pairs(root))
+    jobs = list(list_active_mask_jobs(root, mask_dir, active_path))
     if args.limit:
-        stems = stems[: int(args.limit)]
+        jobs = jobs[: int(args.limit)]
 
     existing = load_grade_items(out_path) if os.path.isfile(out_path) and not args.force else {}
 
     pending = []
-    for stem, a_path, b_path in stems:
+    for stem, a_path, b_path, m_path in jobs:
         if stem in existing and not args.force:
             continue
-        m_path = os.path.join(mask_dir, f"{stem}.png")
         pending.append((stem, a_path, b_path, m_path))
 
     rows = list(existing.values()) if existing else []
@@ -354,18 +409,12 @@ def main(argv=None) -> int:
         stem, a_path, b_path, m_path = job
         t0 = time.time()
         if not os.path.isfile(m_path):
-            return {
-                "stem": stem, "grade": "fit", "reason": "无掩膜文件",
-                "px_mask": 0, "sec": round(time.time() - t0, 2), "source": "skip",
-            }
+            raise FileNotFoundError(m_path)
         try:
             mask = read_gray(m_path)
             px = mask_px(mask)
             if px == 0:
-                return {
-                    "stem": stem, "grade": "fit", "reason": "掩膜全零",
-                    "px_mask": 0, "sec": round(time.time() - t0, 2), "source": "empty",
-                }
+                raise ValueError("掩膜全零")
             before = read_bgr(a_path)
             after = read_bgr(b_path)
             if before.shape[:2] != after.shape[:2] or before.shape[:2] != mask.shape[:2]:
@@ -397,14 +446,17 @@ def main(argv=None) -> int:
     if not pending:
         print(f"无需送模型（已有 {len(existing)} 条）→ {out_path}")
         if existing:
-            rows = [existing[s] for s, _, _ in list_pairs(root) if s in existing]
+            rows = [
+                existing[s] for s, _, _, _ in list_active_mask_jobs(root, mask_dir, active_path)
+                if s in existing
+            ]
     else:
         with ThreadPoolExecutor(max_workers=max(1, args.workers)) as pool:
             futs = [pool.submit(one, j) for j in pending]
             for fut in tqdm(as_completed(futs), total=len(futs), desc="qwen-fit-wrong"):
                 rows.append(fut.result())
         by_stem = {r["stem"]: r for r in rows}
-        rows = [by_stem[s] for s, _, _ in list_pairs(root) if s in by_stem]
+        rows = [by_stem[s] for s, _, _, _ in jobs if s in by_stem]
 
     meta = {
         "dataset": root,
@@ -413,6 +465,8 @@ def main(argv=None) -> int:
         "task": args.task,
         "prompt_version": PROMPT_VERSION,
         "min_area": args.min_area,
+        "n_pairs": n_pairs,
+        "n_active": len(jobs),
         "n": len(rows),
         "fit": sum(1 for r in rows if r.get("grade") == "fit"),
         "wrong": sum(1 for r in rows if r.get("grade") == "wrong"),

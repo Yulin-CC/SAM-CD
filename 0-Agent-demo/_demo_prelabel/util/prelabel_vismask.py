@@ -91,28 +91,29 @@ def main() -> int:
     ids = stem_id_map(ref)
     a_dir, b_dir = root / "A", root / "B"
     n = nonzero = 0
-    for fn in sorted(a_dir.iterdir()):
-        if not fn.is_file() or fn.suffix.lower() not in IMG_EXTS:
-            continue
-        stem = fn.stem
+    mask_files = sorted(masks.glob("*.png"))
+    if not mask_files:
+        print(f"no masks in {masks}")
+        return 1
+    for mask_p in mask_files:
+        stem = mask_p.stem
+        a_path = find_image(a_dir, stem)
         b_path = find_image(b_dir, stem)
-        if not b_path:
-            print(f"skip no B {stem}")
+        if not a_path or not b_path:
+            print(f"skip no A/B {stem}")
             continue
-        mask_p = masks / f"{stem}.png"
-        if not mask_p.is_file():
-            print(f"skip no mask {stem}")
-            continue
-        a = imread(fn)
+        a = imread(a_path)
         b = imread(b_path)
         mask = cv2.imdecode(np.fromfile(str(mask_p), dtype=np.uint8), cv2.IMREAD_GRAYSCALE)
         if a is None or b is None or mask is None:
             print(f"skip read {stem}")
             continue
-        pair = np.hstack([draw_contours(a, mask), draw_contours(b, mask)])
         px = int(np.count_nonzero(mask > 0))
-        if px > 0:
-            nonzero += 1
+        if px == 0:
+            print(f"skip zero mask {stem}")
+            continue
+        pair = np.hstack([draw_contours(a, mask), draw_contours(b, mask)])
+        nonzero += 1
         total = mask.shape[0] * mask.shape[1]
         pct = 100.0 * px / total if total else 0.0
         seq = ids.get(stem, n + 1)

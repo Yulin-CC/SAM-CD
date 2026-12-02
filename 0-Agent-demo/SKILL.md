@@ -136,9 +136,10 @@ description: >-
 
   - 输入只在数据集根：`A/`、`B/`（同名 stem）。
   - 规范产出在 `_work/prelabel/`，根下**不**再散落 `json/`、`label-pre/`、`label-sam/`。
-  - Step1–2：`1-samcd-v1.5/` → `json/`、`label/`、`vismask/`。
-  - Step3：`2-tritonsam/` → `label/`、`json/`、`vismask/`、`sam-refine-stats.csv`。
-  - Step4：`3-qwen/` → `grades.json`、`fit/`、`wrong/`（软链 `2-tritonsam/vismask`）。
+  - **仅 CD 有推理掩膜的图**进入后续步（`active-stems.txt`）；全数据集 A/B 仍可能在根目录，但 `_work/prelabel` 不交 8000+ 空掩膜占位。
+  - Step1–2：`1-samcd-v1.5/` → `json/`、`label/`、`vismask/`（Step2a `prune_zero_masks.py` 删掉全零）。
+  - Step3：`2-tritonsam/` → 只 refine 上一步 stem；Step3a 再 prune 后写回 `active-stems.txt`。
+  - Step4：`3-qwen/` → 只对 active 送 Qwen；`grades.json` 里 `n_active` ≤ `n_pairs`。
   - 临时：`_autolabel_tmp/bcd_map/` 仅核对 Step1。
   - **Agent 入口**（勿散指 `1-data-process/`）：
     - Step1–3：`DATA=<根> bash 0-Agent-demo/_demo_prelabel/util/0-step123.sh`

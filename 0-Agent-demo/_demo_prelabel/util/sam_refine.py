@@ -289,6 +289,11 @@ def main(argv=None) -> int:
             hint_a = os.path.join(hint_a_dir, f"{stem}.jpg")
             hint_b = os.path.join(hint_b_dir, f"{stem}.jpg")
             px_pre = int(np.count_nonzero(mask > 0))
+            if px_pre == 0:
+                if os.path.isfile(dst):
+                    os.remove(dst)
+                n_empty += 1
+                continue
             has_a = os.path.isfile(hint_a)
             has_b = os.path.isfile(hint_b)
             if not has_a and not has_b:
@@ -301,7 +306,8 @@ def main(argv=None) -> int:
                 n_empty += 1
                 continue
             if not mask_regions(mask):
-                write_gray(dst, np.zeros_like(mask))
+                if os.path.isfile(dst):
+                    os.remove(dst)
                 rows.append({
                     "stem": stem, "regions": 0, "sam": 0, "a_win": 0, "b_win": 0,
                     "keep": 0, "cands": 0, "px_pre": px_pre, "px_sam": 0, "iou": 0.0,
@@ -313,8 +319,13 @@ def main(argv=None) -> int:
                 sam, hint_a, hint_b, mask, dual_ab=args.dual_ab,
                 small_cc_area=args.small_cc, max_expand_ratio=args.max_expand,
             )
-            write_gray(dst, new_mask)
             px_sam = int(np.count_nonzero(new_mask > 0))
+            if px_sam == 0:
+                if os.path.isfile(dst):
+                    os.remove(dst)
+                n_empty += 1
+                continue
+            write_gray(dst, new_mask)
             piou = pair_iou(mask, new_mask)
             n_sam_r = sum(1 for d in detail if d["take"] == "sam")
             n_small = sum(1 for d in detail if d["take"] == "small")
