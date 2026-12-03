@@ -7,7 +7,7 @@
     prelabel/
       active-stems.txt   # CD 有推理掩膜的 stem（Step2a）；Step3a 后与非零 SAM 对齐
       1-samcd-v1.5/   json/  label/  vismask/   # 仅 active stems
-      2-tritonsam/    label/  json/  vismask/  sam-refine-stats.csv
+      2-tritonsam/    label/  json/  vismask/  sam-refine-stats.csv  sam-mask-sweep.csv
       3-qwen/         grades.json  vismask/  fit/  wrong/
                     未对齐-删图像对/  未标好-需要手标/   # 人审分桶（vismask 同名 jpg）
       qwen-review-apply.json   # apply_qwen_review 报告

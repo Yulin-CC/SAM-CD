@@ -138,7 +138,7 @@ description: >-
   - 规范产出在 `_work/prelabel/`，根下**不**再散落 `json/`、`label-pre/`、`label-sam/`。
   - **仅 CD 有推理掩膜的图**进入后续步（`active-stems.txt`）；全数据集 A/B 仍可能在根目录，但 `_work/prelabel` 不交 8000+ 空掩膜占位。
   - Step1–2：`1-samcd-v1.5/` → `json/`、`label/`、`vismask/`（Step2a `prune_zero_masks.py` 删掉全零）。
-  - Step3：`2-tritonsam/` → 只 refine 上一步 stem；Step3a 再 prune 后写回 `active-stems.txt`。
+  - Step3：`2-tritonsam/` → SAM refine；**Step3a** `sam_mask_sweep.py` 去掉小于 32px 碎连通域（送 Qwen 前）；Step3b prune 全零后写 `active-stems.txt`。
   - Step4：`3-qwen/` → 只对 active 送 Qwen；`grades.json` 里 `n_active` ≤ `n_pairs`。
   - 临时：`_autolabel_tmp/bcd_map/` 仅核对 Step1。
   - **Agent 入口**（勿散指 `1-data-process/`）：
@@ -152,8 +152,10 @@ description: >-
   | 2 | json → 掩膜 | `2-json2label.py` | `1-samcd-v1.5/label/` |
   | 2b | 叠图 | `prelabel_vismask.py` | `1-samcd-v1.5/vismask/` |
   | 3 | Triton SAM | `sam_refine.py` | `2-tritonsam/label/` + `sam-refine-stats.csv` |
-  | 3b | 掩膜 → Labelme | `2-label2json.py` | `2-tritonsam/json/` |
-  | 3c | 叠图 | `prelabel_vismask.py` | `2-tritonsam/vismask/` |
+  | 3a | 小像素清扫 | `sam_mask_sweep.py` | 原地改 `label/`；`sam-mask-sweep.csv` |
+  | 3b | prune 全零 | `prune_zero_masks.py` | `active-stems.txt` |
+  | 3c | 掩膜 → Labelme | `2-label2json.py` | `2-tritonsam/json/` |
+  | 3d | 叠图 | `prelabel_vismask.py` | `2-tritonsam/vismask/` |
   | 4 | Qwen 定档 | `1-qwen-grade.sh` | `3-qwen/grades.json` + `3-qwen/vismask/` + `fit/` + `wrong/` |
   | 4+ | 人审落盘 | `2-qwen-review-apply.sh` | 根 `json/` `label/`、`_work/toclean/`、可选 `_work/cd_publish/` |
 
@@ -180,7 +182,8 @@ description: >-
     - 每个 ≥`32` px 连通域质心 **1 前景点**；**A、B 各 decode 一次**，取与**该连通域** IoU 更高的一侧。
     - 默认仍送 SAM（见难例 `04.10_c001`）；可选 `--small-cc` / `--max-expand`。
     - &lt;32px 碎点原样保留；统计 `sam-refine-stats.csv`。
-  - **(3b)(3c)** `2-label2json.py` 后自动 `prelabel_vismask.py`。
+  - **(3a) 小像素清扫**：`sam_mask_sweep.py --dataset <根>`；阈值默认 **32px**（与 Qwen 连通域下限一致），环境变量 `SAM_SWEEP_MIN_AREA` 可改。统计 `2-tritonsam/sam-mask-sweep.csv`。人工在 Step4 前再扫一遍仍允许；下次重跑 Step3 链即自动清扫。
+  - **(3c)(3d)** `2-label2json.py` 后 `prelabel_vismask.py`。
   - 依赖 `tritonclient[grpc]`：独立 venv，勿装进 `samcd`。
 
   **(4) Qwen 定档**

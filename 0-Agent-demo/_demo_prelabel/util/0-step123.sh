@@ -182,18 +182,22 @@ PYTHONUTF8=1 PYTHONPATH="$DSH_ROOT/server/util:$DSH_ROOT/server" MODEL_ROOT="$DS
 T3=$(date +%s)
 echo "STEP3_SEC=$((T3-T2))"
 
-echo "=== Step3a 对齐非零 SAM 掩膜 → active-stems.txt ==="
+echo "=== Step3a 小像素清扫（<32px 连通域）→ 2-tritonsam/label ==="
+SWEEP_MIN="${SAM_SWEEP_MIN_AREA:-32}"
+"$PY_SAMCD" "$SLOT/util/sam_mask_sweep.py" --dataset "$DATA" --min-area "$SWEEP_MIN"
+
+echo "=== Step3b 对齐非零 SAM 掩膜 → active-stems.txt ==="
 "$PY_SAMCD" "$SLOT/util/prune_zero_masks.py" --root "$STEP3" \
   --active-list "$DATA/_work/prelabel/active-stems.txt"
 NA_ACTIVE="$(wc -l < "$DATA/_work/prelabel/active-stems.txt" | tr -d ' ')"
 echo "NA_ACTIVE(after SAM)=$NA_ACTIVE"
 
-echo "=== Step3b label2json → 2-tritonsam/json ==="
+echo "=== Step3c label2json → 2-tritonsam/json ==="
 "$PY_SAMCD" "$SAMCD/1-data-process/utils/2-label2json.py" --path "$STEP3"
 T4=$(date +%s)
-echo "STEP3B_SEC=$((T4-T3))"
+echo "STEP3C_JSON_SEC=$((T4-T3))"
 
-echo "=== Step3c vismask (SAM label) ==="
+echo "=== Step3d vismask (SAM label) ==="
 "$PY_SAMCD" "$VIS" --dataset "$DATA" \
   --masks "_work/prelabel/2-tritonsam/label" \
   --out "_work/prelabel/2-tritonsam/vismask" \
