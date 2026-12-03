@@ -10,7 +10,7 @@ description: >-
 # 🧪 SAM-CD Agent 操作卡
 
   - **概述**: 在本仓做变化检测训练、验证、推理或数据处理时先读本文件。已冻结的项直接做，只在 [§8] 停下来问。
-  - **日期**: 2026-12-01（§6 目录与 Step3 口径同步 192）
+  - **日期**: 2026-12-03（§6.1 人审落盘；Step4 v3 一连通域一图）
 
 ---
 
@@ -154,7 +154,8 @@ description: >-
   | 3 | Triton SAM | `sam_refine.py` | `2-tritonsam/label/` + `sam-refine-stats.csv` |
   | 3b | 掩膜 → Labelme | `2-label2json.py` | `2-tritonsam/json/` |
   | 3c | 叠图 | `prelabel_vismask.py` | `2-tritonsam/vismask/` |
-  | 4 | Qwen 定档 | `1-qwen-grade.sh` | `3-qwen/grades.json` + `fit/` + `wrong/` |
+  | 4 | Qwen 定档 | `1-qwen-grade.sh` | `3-qwen/grades.json` + `3-qwen/vismask/` + `fit/` + `wrong/` |
+  | 4+ | 人审落盘 | `2-qwen-review-apply.sh` | 根 `json/` `label/`、`_work/toclean/`、可选 `_work/cd_publish/` |
 
   **(1) 权重预标**
 
@@ -185,13 +186,45 @@ description: >-
   **(4) Qwen 定档**
 
   - 入口：`1-qwen-grade.sh` 或 `0-run-prelabel.sh`（`QWEN_WORKERS` 可调并发）。
-  - 输出：仅 `grades.json`、`fit/`、`wrong/`（链 `2-tritonsam/vismask`）。
-  - 提示词：`qwen_prelabel_grade.py` 的 `PROMPT_VERSION=2026-12-01-v2`（筛误检；新建/拆除/扩建/改建均 fit）。
+  - **一连通域一图**：SAM 整 mask 按连通域拆分；叠图进 `3-qwen/vismask/`，再送 Qwen；`fit/`、`wrong/` 软链此处。`2-tritonsam/vismask` 仍可多轮廓总览，**不**作 Qwen 输入。
+  - 提示词：`PROMPT_VERSION=2026-12-02-v3`（只判图中标出的那一块）。
   - Qwen 本机：`127.0.0.1:8081`；大数据集 Step3+4 建议在 192（如 `192.168.106.202:4004`）。
 
-  **交付后**
+  ### 6.1 Step4 人审 → 正式标签（固定流程）
 
-  - 人看 `3-qwen/fit|wrong` + `grades.json`；训练集整理另开任务。
+  **人审分桶**（在 `<数据根>/_work/prelabel/3-qwen/` 下挪 vismask 或软链）：
+
+  | 目录 | 含义 |
+  | --- | --- |
+  | `fit/` | 保留的变化连通域 |
+  | `wrong/` | 剔除（误检、车辆等） |
+  | `未对齐-删图像对/` | 配准差，**整对删除** |
+  | `未标好-需要手标/` | 抽出手标，不进自动合并 |
+
+  **阶段**（同一脚本，可拆开跑）：
+
+  | 阶段 | 做什么 | 入口 |
+  | --- | --- | --- |
+  | 1 | 删 `未对齐` 所列 stem 的 `A/B/json/label/`，更新 `train.txt` | `PHASE=1` |
+  | 2 | 按 `fit/` 连通域合 mask，写数据根 `json/` + `label/`；`wrong` 块去掉；全 wrong → 全零 | `PHASE=2` |
+  | 3 | `未标好` 的 stem 拷到 `<数据根>/_work/toclean/{A,B,json}/` + `README.md` | `PHASE=3` |
+  | 4 | 手标完成后，把 `toclean/json` 并回根，再刷新 active 的 json/label | `PHASE=4` |
+  | 5 | 非零 `label/` 样本 → `<数据根>/_work/cd_publish/`，`json2label` + **9:1** `train.txt`/`val.txt` | `PHASE=5` |
+
+  **命令**（`DATA` 为数据根）：
+
+    ```bash
+    # 审完 fit/wrong 后，自动三步
+    DATA=<数据根> PHASE=1,2,3 bash 0-Agent-demo/_demo_prelabel/util/2-qwen-review-apply.sh
+
+    # 手标 _work/toclean 确认后
+    DATA=<数据根> PHASE=4,5 bash 0-Agent-demo/_demo_prelabel/util/2-qwen-review-apply.sh
+    ```
+
+    Windows：`python …/util/apply_qwen_review.py --dataset <数据根> --phase 1,2,3`
+
+  - 报告：`<数据根>/_work/prelabel/qwen-review-apply.json`。
+  - phase5 默认只打包**有变化**样本到 `cd_publish/`；全量 8925 含负样本另开任务。
 
   **这节里的停**
 

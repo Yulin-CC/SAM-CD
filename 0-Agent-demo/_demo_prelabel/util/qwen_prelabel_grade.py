@@ -20,17 +20,23 @@ import cv2
 import numpy as np
 from tqdm import tqdm
 
+_UTIL = Path(__file__).resolve().parent
+if str(_UTIL) not in sys.path:
+    sys.path.insert(0, str(_UTIL))
+from prelabel_cc import region_key, split_cc_masks  # noqa: E402
+
 MIN_AREA = 32
 STITCH_GAP = 8
 MASK_COLOR = (0, 0, 255)
-PROMPT_VERSION = "2026-12-01-v2"
+PROMPT_VERSION = "2026-12-02-v3"
 DEFAULT_TASK = (
     "筛误检：前后存在与建筑物相关的真实变化则保留；"
     "新建、拆除、扩建、明显改建都算变化。"
 )
 SYSTEM = "只输出一个 JSON 对象，不要 markdown。reason 用一句话，不超过 40 字。"
 PROMPT_TMPL = (
-    "左图前时相，右图后时相，已对齐。红色轮廓为算法给出的变化掩膜；"
+    "左图前时相，右图后时相，已对齐。图中只标出一块变化区域（红轮廓+淡红）；"
+    "只判断这一块，忽略图中其它未标区域。"
     "红线与淡红填充只是标记，不是地物本色。"
     "你的任务：判断红框区域是否【建筑物相关的真实变化】，用于筛掉明显误检。"
     "以下算真实变化（grade=fit）：新建房屋/厂房、拆除、扩建、加层、"
@@ -230,21 +236,50 @@ def encode_jpg(bgr: np.ndarray, path: str) -> None:
     buf.tofile(path)
 
 
-def find_vismask_file(vis_dir: str, stem: str) -> str | None:
+def find_vismask_file(vis_dir: str, grade_key: str) -> str | None:
     p = Path(vis_dir)
     if not p.is_dir():
         return None
-    hit = sorted(p.glob(f"*_{stem}.jpg"))
+    hit = sorted(p.glob(f"*_{grade_key}.jpg"))
     if hit:
         return str(hit[0])
-    for q in p.glob("*.jpg"):
-        if q.stem.endswith(stem) or stem in q.stem:
-            return str(q)
+    for q in p.glob(f"*{grade_key}.jpg"):
+        return str(q)
     return None
 
 
+def stem_seq_map(ref_vis: Path) -> dict[str, int]:
+    import re as _re
+
+    m: dict[str, int] = {}
+    if not ref_vis.is_dir():
+        return m
+    for q in ref_vis.glob("*.jpg"):
+        mo = _re.match(r"^(\d+)_(.+)\.jpg$", q.name, _re.I)
+        if not mo:
+            continue
+        rest = mo.group(2)
+        base = rest.split("__r")[0]
+        m.setdefault(base, int(mo.group(1)))
+    return m
+
+
+def expand_cc_jobs(jobs: list, min_area: int) -> list[tuple]:
+    """(stem, region, grade_key, a_path, b_path, cc_mask ndarray, px)."""
+    expanded: list[tuple] = []
+    for stem, a_path, b_path, m_path in jobs:
+        mask = read_gray(m_path)
+        blocks = split_cc_masks(mask, min_area)
+        if not blocks:
+            continue
+        for region, cc, px in blocks:
+            gk = region_key(stem, region) if len(blocks) > 1 else stem
+            expanded.append((stem, region, gk, a_path, b_path, cc, px))
+    return expanded
+
+
 def link_vismask_buckets(root: str, rows: list, vis_rel: str, qwen_rel: str) -> tuple[int, int, int]:
-    """按 grades 把 2-tritonsam/vismask 软链到 3-qwen/fit|wrong/。"""
+    """按 grades 把各行 vismask（默认 3-qwen/vismask）软链到 3-qwen/fit|wrong/。"""
     qwen_dir = os.path.join(root, qwen_rel)
     fit_dir = os.path.join(qwen_dir, "fit")
     wrong_dir = os.path.join(qwen_dir, "wrong")
@@ -259,11 +294,15 @@ def link_vismask_buckets(root: str, rows: list, vis_rel: str, qwen_rel: str) -> 
     for row in rows:
         if not isinstance(row, dict):
             continue
-        stem = row.get("stem")
         grade = str(row.get("grade") or "wrong").lower()
-        if not stem:
+        gk = row.get("grade_key") or row.get("stem")
+        if not gk:
             continue
-        src = find_vismask_file(vis_dir, stem)
+        src = row.get("vismask")
+        if src and not os.path.isabs(src):
+            src = os.path.join(root, src)
+        if not src or not os.path.isfile(src):
+            src = find_vismask_file(vis_dir, gk)
         if not src:
             n_miss += 1
             continue
@@ -297,11 +336,13 @@ def load_grade_items(path: str) -> dict:
         items = prev
     else:
         return {}
-    return {
-        r["stem"]: r
-        for r in items
-        if isinstance(r, dict) and r.get("stem")
-    }
+    out = {}
+    for r in items:
+        if not isinstance(r, dict) or not r.get("stem"):
+            continue
+        key = r.get("grade_key") or r["stem"]
+        out[key] = r
+    return out
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -316,8 +357,12 @@ def build_parser() -> argparse.ArgumentParser:
         help="相对数据根的判别文件（单文件）",
     )
     p.add_argument(
-        "--vismask", default="_work/prelabel/2-tritonsam/vismask",
-        help="相对数据根、供软链的叠图目录",
+        "--vismask", default="_work/prelabel/3-qwen/vismask",
+        help="Step4 叠图目录（与送 Qwen 一致，一图一块）",
+    )
+    p.add_argument(
+        "--ref-vis", default="_work/prelabel/2-tritonsam/vismask",
+        help="取 # 序号的参考目录",
     )
     p.add_argument(
         "--qwen-dir", default="_work/prelabel/3-qwen",
@@ -357,18 +402,12 @@ def main(argv=None) -> int:
     os.makedirs(os.path.dirname(out_path), exist_ok=True)
 
     if args.links_only:
-        existing = load_grade_items(out_path)
-        if not existing:
+        with open(out_path, encoding="utf-8") as f:
+            blob = json.load(f)
+        rows = blob.get("items") if isinstance(blob, dict) else blob
+        if not rows:
             print(f"未找到可用 items: {out_path}", file=sys.stderr)
             return 2
-        active_path = args.active_list
-        if not os.path.isabs(active_path):
-            active_path = os.path.join(root, active_path)
-        rows = [
-            existing[s]
-            for s, _, _, _ in list_active_mask_jobs(root, mask_dir, active_path)
-            if s in existing
-        ]
         if not args.skip_links:
             nf, nw, nm = link_vismask_buckets(root, rows, vis_rel, qwen_rel)
             print(f"软链 fit={nf} wrong={nw} miss={nm} → {os.path.join(root, qwen_rel)}/{{fit,wrong}}/")
@@ -391,72 +430,83 @@ def main(argv=None) -> int:
     if not os.path.isabs(active_path):
         active_path = os.path.join(root, active_path)
     n_pairs = sum(1 for _ in list_pairs(root))
-    jobs = list(list_active_mask_jobs(root, mask_dir, active_path))
+    stem_jobs = list(list_active_mask_jobs(root, mask_dir, active_path))
+    cc_jobs = expand_cc_jobs(stem_jobs, args.min_area)
     if args.limit:
-        jobs = jobs[: int(args.limit)]
+        cc_jobs = cc_jobs[: int(args.limit)]
+
+    ref_vis = args.ref_vis
+    if not os.path.isabs(ref_vis):
+        ref_vis = os.path.join(root, ref_vis)
+    seq_map = stem_seq_map(Path(ref_vis))
+    vis_abs = os.path.join(root, vis_rel) if not os.path.isabs(vis_rel) else vis_rel
+    os.makedirs(vis_abs, exist_ok=True)
 
     existing = load_grade_items(out_path) if os.path.isfile(out_path) and not args.force else {}
 
     pending = []
-    for stem, a_path, b_path, m_path in jobs:
-        if stem in existing and not args.force:
+    for job in cc_jobs:
+        gk = job[2]
+        if gk in existing and not args.force:
             continue
-        pending.append((stem, a_path, b_path, m_path))
-
-    rows = list(existing.values()) if existing else []
+        pending.append(job)
 
     def one(job):
-        stem, a_path, b_path, m_path = job
+        stem, region, grade_key, a_path, b_path, cc_mask, px = job
         t0 = time.time()
-        if not os.path.isfile(m_path):
-            raise FileNotFoundError(m_path)
         try:
-            mask = read_gray(m_path)
-            px = mask_px(mask)
-            if px == 0:
-                raise ValueError("掩膜全零")
             before = read_bgr(a_path)
             after = read_bgr(b_path)
-            if before.shape[:2] != after.shape[:2] or before.shape[:2] != mask.shape[:2]:
+            if before.shape[:2] != after.shape[:2] or before.shape[:2] != cc_mask.shape[:2]:
                 raise ValueError("A/B/掩膜尺寸不一致")
-            view = pair_full_mask_view(before, after, mask)
-            tmp = os.path.join(os.path.dirname(out_path), f".tmp_{stem}.jpg")
-            encode_jpg(view, tmp)
-            try:
-                parsed = qwen_grade_image(client, tmp, prompt, SYSTEM)
-            finally:
-                try:
-                    os.remove(tmp)
-                except OSError:
-                    pass
+            view = pair_full_mask_view(before, after, cc_mask)
+            seq = seq_map.get(stem, 0)
+            prefix = f"{seq}_" if seq else ""
+            vis_name = f"{prefix}{grade_key}.jpg"
+            vis_path = os.path.join(vis_abs, vis_name)
+            encode_jpg(view, vis_path)
+            vis_rel_store = os.path.relpath(vis_path, root).replace("\\", "/")
+            parsed = qwen_grade_image(client, vis_path, prompt, SYSTEM)
             return {
                 "stem": stem,
+                "region": region,
+                "grade_key": grade_key,
                 "grade": parsed["grade"],
                 "reason": parsed["reason"],
                 "px_mask": px,
+                "vismask": vis_rel_store,
                 "sec": round(time.time() - t0, 2),
                 "source": parsed["source"],
             }
         except Exception as e:
             return {
-                "stem": stem, "grade": "wrong", "reason": f"failed:{e}",
-                "px_mask": 0, "sec": round(time.time() - t0, 2), "source": "failed",
+                "stem": stem,
+                "region": region,
+                "grade_key": grade_key,
+                "grade": "wrong",
+                "reason": f"failed:{e}",
+                "px_mask": px,
+                "sec": round(time.time() - t0, 2),
+                "source": "failed",
             }
 
     if not pending:
         print(f"无需送模型（已有 {len(existing)} 条）→ {out_path}")
         if existing:
-            rows = [
-                existing[s] for s, _, _, _ in list_active_mask_jobs(root, mask_dir, active_path)
-                if s in existing
-            ]
+            with open(out_path, encoding="utf-8") as f:
+                blob = json.load(f)
+            rows = blob.get("items", list(existing.values())) if isinstance(blob, dict) else list(existing.values())
     else:
+        new_rows = []
         with ThreadPoolExecutor(max_workers=max(1, args.workers)) as pool:
             futs = [pool.submit(one, j) for j in pending]
             for fut in tqdm(as_completed(futs), total=len(futs), desc="qwen-fit-wrong"):
-                rows.append(fut.result())
-        by_stem = {r["stem"]: r for r in rows}
-        rows = [by_stem[s] for s, _, _, _ in jobs if s in by_stem]
+                new_rows.append(fut.result())
+        by_key = dict(existing)
+        for r in new_rows:
+            if r.get("grade_key"):
+                by_key[r["grade_key"]] = r
+        rows = [by_key[j[2]] for j in cc_jobs if j[2] in by_key]
 
     meta = {
         "dataset": root,
@@ -466,7 +516,8 @@ def main(argv=None) -> int:
         "prompt_version": PROMPT_VERSION,
         "min_area": args.min_area,
         "n_pairs": n_pairs,
-        "n_active": len(jobs),
+        "n_active_stems": len(stem_jobs),
+        "n_regions": len(cc_jobs),
         "n": len(rows),
         "fit": sum(1 for r in rows if r.get("grade") == "fit"),
         "wrong": sum(1 for r in rows if r.get("grade") == "wrong"),

@@ -16,7 +16,7 @@ else
 fi
 
 export MODEL_ROOT="$DSH"
-mkdir -p "$DATA/_work/prelabel/3-qwen"
+mkdir -p "$DATA/_work/prelabel/3-qwen/vismask"
 
 BASE_URL="${QWEN_BASE_URL:-}"
 MODEL_NAME="${QWEN_MODEL:-}"

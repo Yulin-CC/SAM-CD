@@ -10,7 +10,13 @@ from __future__ import annotations
 import argparse
 import os
 import re
+import sys
 from pathlib import Path
+
+_UTIL = Path(__file__).resolve().parent
+if str(_UTIL) not in sys.path:
+    sys.path.insert(0, str(_UTIL))
+from prelabel_cc import split_cc_masks  # noqa: E402
 
 import cv2
 import numpy as np
@@ -82,6 +88,8 @@ def main() -> int:
     p.add_argument("--out", required=True, help="相对数据根的 vismask 目录")
     p.add_argument("--top", required=True, help="顶栏文案")
     p.add_argument("--ref-vis", default="_work/prelabel/2-tritonsam/vismask", help="沿用 # 序号时参考目录")
+    p.add_argument("--per-cc", action="store_true", help="每块连通域单独出图（一图一块）")
+    p.add_argument("--min-area", type=int, default=32)
     args = p.parse_args()
 
     root = Path(os.path.abspath(args.dataset))
@@ -112,16 +120,23 @@ def main() -> int:
         if px == 0:
             print(f"skip zero mask {stem}")
             continue
-        pair = np.hstack([draw_contours(a, mask), draw_contours(b, mask)])
-        nonzero += 1
-        total = mask.shape[0] * mask.shape[1]
-        pct = 100.0 * px / total if total else 0.0
-        seq = ids.get(stem, n + 1)
-        foot = f"#{seq} {stem} change={px}px ({pct:.2f}%)"
-        canvas = np.vstack([text_bar(pair.shape[1], args.top), pair, text_bar(pair.shape[1], foot, h=44)])
-        imwrite(out / f"{seq}_{stem}.jpg", canvas)
-        n += 1
-        print(f"{seq}_{stem}.jpg", px)
+        seq_base = ids.get(stem, n + 1)
+        blocks = split_cc_masks(mask, args.min_area) if args.per_cc else [(1, mask, px)]
+        if not blocks:
+            print(f"skip no cc>={args.min_area} {stem}")
+            continue
+        for rid, cc, cpx in blocks:
+            pair = np.hstack([draw_contours(a, cc), draw_contours(b, cc)])
+            nonzero += 1
+            total = mask.shape[0] * mask.shape[1]
+            pct = 100.0 * cpx / total if total else 0.0
+            suffix = f"__r{rid:02d}" if args.per_cc else ""
+            foot = f"#{seq_base} {stem}{suffix} change={cpx}px ({pct:.2f}%)"
+            name = f"{seq_base}_{stem}{suffix}.jpg"
+            canvas = np.vstack([text_bar(pair.shape[1], args.top), pair, text_bar(pair.shape[1], foot, h=44)])
+            imwrite(out / name, canvas)
+            n += 1
+            print(name, cpx)
     print(f"done {n} nonzero={nonzero} -> {out}")
     return 0 if n else 1
 
