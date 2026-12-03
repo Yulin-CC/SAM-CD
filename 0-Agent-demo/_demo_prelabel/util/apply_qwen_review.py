@@ -221,8 +221,27 @@ def phase2_update(ctx: Ctx, fit_keys: set[str], skip_stems: set[str], min_area: 
     return {"updated_stems": updated, "nonzero_label": nonzero, "all_wrong_zero": cleared, "skipped": skipped}
 
 
-def phase3_toclean(ctx: Ctx, manual_stems: set[str]) -> dict:
-    for sub in ("A", "B", "json"):
+def write_fit_review_label(
+    ctx: Ctx, stem: str, fit_keys: set[str], min_area: int, json_path: Path, label_path: Path,
+) -> bool:
+    """2-tritonsam 掩膜 + 仅 fit 连通域 → json / label。"""
+    ab = find_ab(ctx, stem)
+    if not ab:
+        return False
+    mask = build_fit_mask(ctx, stem, fit_keys, min_area)
+    if mask is None:
+        return False
+    img = cv2.imdecode(np.fromfile(str(ab[0]), dtype=np.uint8), cv2.IMREAD_COLOR)
+    h, w = img.shape[:2]
+    if mask.shape[:2] != (h, w):
+        mask = cv2.resize(mask, (w, h), interpolation=cv2.INTER_NEAREST)
+    imwrite_png(label_path, mask)
+    write_labelme_json(ctx, stem, h, w, mask_to_json_shapes(mask), json_path)
+    return True
+
+
+def phase3_toclean(ctx: Ctx, manual_stems: set[str], fit_keys: set[str], min_area: int) -> dict:
+    for sub in ("A", "B", "json", "label"):
         (ctx.toclean / sub).mkdir(parents=True, exist_ok=True)
     copied = []
     for stem in sorted(manual_stems):
@@ -231,30 +250,38 @@ def phase3_toclean(ctx: Ctx, manual_stems: set[str]) -> dict:
             continue
         for src in ab:
             shutil.copy2(src, ctx.toclean / src.parent.name / src.name)
-        jp = ctx.root / "json" / f"{stem}.json"
-        if not jp.is_file():
-            jp = ctx.root / "_work" / "prelabel" / "2-tritonsam" / "json" / f"{stem}.json"
-        if jp.is_file():
-            shutil.copy2(jp, ctx.toclean / "json" / f"{stem}.json")
+        ok = write_fit_review_label(
+            ctx, stem, fit_keys, min_area,
+            ctx.toclean / "json" / f"{stem}.json",
+            ctx.toclean / "label" / f"{stem}.png",
+        )
+        if not ok:
+            log(f"  [skip toclean no SAM mask] {stem}")
+            continue
         copied.append(stem)
     readme = ctx.toclean / "README.md"
     readme.write_text(
         "# 待手标\n\n"
         f"- **{len(copied)}** 对，来自 `3-qwen/{MANUAL_DIR}`。\n"
-        "- 改 `json/` 多边形后，在数据根执行 Step4 人审判定合 `--phase 4,5`（见 `0-Agent-demo/SKILL.md` §6.1）。\n"
+        "- 起点：`2-tritonsam` SAM 掩膜 + 已审 `fit/` 连通域（`wrong` 已去掉）；在 `json/`、`label/` 上改。\n"
+        "- 确认后在数据根执行 `--phase 4,5`（见 `0-Agent-demo/SKILL.md` §6.1）。\n"
         f"- 生成：{datetime.now().isoformat(timespec='seconds')}\n",
         encoding="utf-8",
     )
     return {"toclean_stems": copied, "readme": "README.md"}
 
 
-def phase4_merge(ctx: Ctx, fit_keys: set[str], misalign: set[str], min_area: int) -> dict:
+def phase4_merge(ctx: Ctx) -> dict:
+    """手标结果并回根；不再用 fit 自动覆盖这些 stem。"""
     merged = 0
     for jp in sorted((ctx.toclean / "json").glob("*.json")):
-        shutil.copy2(jp, ctx.root / "json" / f"{jp.stem}.json")
+        stem = jp.stem
+        shutil.copy2(jp, ctx.root / "json" / f"{stem}.json")
+        lp = ctx.toclean / "label" / f"{stem}.png"
+        if lp.is_file():
+            shutil.copy2(lp, ctx.root / "label" / f"{stem}.png")
         merged += 1
-    refresh = phase2_update(ctx, fit_keys, misalign, min_area)
-    return {"merged_json": merged, "refresh_active": refresh}
+    return {"merged_json": merged}
 
 
 def find_organize_tools() -> tuple[Path | None, Path | None]:
@@ -355,11 +382,11 @@ def main() -> int:
         log("=== phase2 按 fit 更新根 json/label ===")
         report["phase2"] = phase2_update(ctx, fit_keys, skip_stems, args.min_area)
     if "3" in phases:
-        log("=== phase3 未标好 → _work/toclean ===")
-        report["phase3"] = phase3_toclean(ctx, manual_stems)
+        log("=== phase3 未标好 → _work/toclean（SAM+fit 起点）===")
+        report["phase3"] = phase3_toclean(ctx, manual_stems, fit_keys, args.min_area)
     if "4" in phases:
-        log("=== phase4 合并 toclean + 刷新 active ===")
-        report["phase4"] = phase4_merge(ctx, fit_keys, misalign_stems, args.min_area)
+        log("=== phase4 合并 toclean json/label 回根 ===")
+        report["phase4"] = phase4_merge(ctx)
     if "5" in phases:
         log("=== phase5 正样本发布集 9:1 ===")
         report["phase5"] = phase5_publish(ctx, args.split_ratio, args.seed)

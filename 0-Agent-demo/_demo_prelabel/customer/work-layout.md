@@ -11,7 +11,7 @@
       3-qwen/         grades.json  vismask/  fit/  wrong/
                     未对齐-删图像对/  未标好-需要手标/   # 人审分桶（vismask 同名 jpg）
       qwen-review-apply.json   # apply_qwen_review 报告
-    toclean/          {A,B,json}/  README.md   # phase3 待手标
+    toclean/          {A,B,json,label}/  README.md   # phase3：SAM+fit 起点，待手改
     cd_publish/       非零变化正样本 9:1（phase5，可选）
     experiments/      一次性试跑，非正式管线
   _autolabel_tmp/       Step1 临时 bcd_map

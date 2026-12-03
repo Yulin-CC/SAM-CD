@@ -207,8 +207,8 @@ description: >-
   | --- | --- | --- |
   | 1 | 删 `未对齐` 所列 stem 的 `A/B/json/label/`，更新 `train.txt` | `PHASE=1` |
   | 2 | 按 `fit/` 连通域合 mask，写数据根 `json/` + `label/`；`wrong` 块去掉；全 wrong → 全零 | `PHASE=2` |
-  | 3 | `未标好` 的 stem 拷到 `<数据根>/_work/toclean/{A,B,json}/` + `README.md` | `PHASE=3` |
-  | 4 | 手标完成后，把 `toclean/json` 并回根，再刷新 active 的 json/label | `PHASE=4` |
+  | 3 | `未标好` → `<数据根>/_work/toclean/{A,B,json,label}/`；**起点**=`2-tritonsam` 掩膜 + 仅 **fit** 连通域（wrong 已剔） | `PHASE=3` |
+  | 4 | 手标完成后，`toclean/json` 与 `toclean/label` 并回数据根（不覆盖你的手改） | `PHASE=4` |
   | 5 | 非零 `label/` 样本 → `<数据根>/_work/cd_publish/`，`json2label` + **9:1** `train.txt`/`val.txt` | `PHASE=5` |
 
   **命令**（`DATA` 为数据根）：
